@@ -3298,7 +3298,7 @@ async function dragPlayRow(page: Page, fromPlayName: string, ontoPlayName: strin
 
 const rowNames = (page: Page) => page.locator('h3.truncate').allTextContents();
 
-test('PlaybooksPage: Grid view is the default and unaffected by the List view feature', async ({ page }) => {
+test('PlaybooksPage: Grid view is the default, and each card carries a reorder grip', async ({ page }) => {
   await mockPlaybookWithPlays(page, [
     { id: 'play-a', name: 'Play A', order_position: 10 },
     { id: 'play-b', name: 'Play B', order_position: 20 },
@@ -3306,8 +3306,10 @@ test('PlaybooksPage: Grid view is the default and unaffected by the List view fe
 
   await expect(page.getByText('Play A')).toBeVisible();
   await expect(page.getByText('Play B')).toBeVisible();
-  await expect(page.getByLabel(/Drag to reorder/)).toHaveCount(0);
-  await expect(page.locator('button[title="Grid view"]')).toHaveAttribute('aria-pressed', 'true');
+  // Grid cards are reorderable too (each has its own grip for touch).
+  await expect(page.getByLabel('Drag to reorder Play A')).toHaveCount(1);
+  await expect(page.getByLabel('Drag to reorder Play B')).toHaveCount(1);
+  await expect(page.locator('button[title="Grid view — drag to reorder"]')).toHaveAttribute('aria-pressed', 'true');
 });
 
 test.describe('touch device', () => {
@@ -3322,7 +3324,7 @@ test.describe('touch device', () => {
     // default layout — so on a phone those three actions did not exist at all.
     await mockPlaybookWithPlays(page, [{ id: 'play-a', name: 'Play A', order_position: 10 }]);
 
-    await expect(page.locator('button[title="Grid view"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('button[title="Grid view — drag to reorder"]')).toHaveAttribute('aria-pressed', 'true');
 
     const edit = page.getByRole('button', { name: 'Edit Play' });
     await expect(edit).toBeVisible();
@@ -3467,6 +3469,154 @@ test('PlaybooksPage: a second reorder after a successful first one does not coll
     { playId: 'play-b', position: 20 },
     { playId: 'play-c', position: 30 },
   ]);
+});
+
+/* ── PlaybooksPage — drag-to-reorder in Grid view ────────────────────────────
+   Same saved order as List view (handleReorderPlays), but cards reflow like
+   home-screen icons. A mouse drags the whole card with no hold; on touch only
+   the card's corner grip starts a drag, so touching the rest of the card
+   still scrolls the page. */
+
+const FOUR_PLAYS: PlayFixture[] = [
+  { id: 'play-a', name: 'Play A', order_position: 10 },
+  { id: 'play-b', name: 'Play B', order_position: 20 },
+  { id: 'play-c', name: 'Play C', order_position: 30 },
+  { id: 'play-d', name: 'Play D', order_position: 40 },
+];
+
+/** Card titles in grid order. */
+const gridNames = (page: Page) => page.locator('h3.line-clamp-1').allTextContents();
+/** A grid card (the sortable wrapper around PlayCard). */
+const gridCard = (page: Page, name: string) => page.getByLabel(`Drag to reorder ${name}`).locator('..');
+
+/** Mouse-drags from a point on one card onto the centre of another. */
+async function mouseDragTo(page: Page, from: { x: number; y: number }, ontoName: string) {
+  const to = (await gridCard(page, ontoName).boundingBox())!;
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 10, from.y, { steps: 5 }); // clear the 4px threshold
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+  await page.mouse.up();
+}
+
+test('PlaybooksPage Grid: a mouse drags a whole card (no hold, no grip) and the order is saved', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const patchCalls = await mockPlaybookWithPlays(page, FOUR_PLAYS);
+  await expect.poll(() => gridNames(page)).toEqual(['Play A', 'Play B', 'Play C', 'Play D']);
+
+  // Start on the card's title text, nowhere near the grip.
+  const title = (await page.getByText('Play A', { exact: true }).boundingBox())!;
+  await mouseDragTo(page, { x: title.x + title.width / 2, y: title.y + title.height / 2 }, 'Play C');
+
+  await expect.poll(() => gridNames(page)).toEqual(['Play B', 'Play C', 'Play A', 'Play D']);
+  // The same two-phase write as List view: the three affected rows get temp
+  // negative positions, then their final ones; Play D is never touched.
+  await expect.poll(() => patchCalls.length).toBe(6);
+  expect(patchCalls.slice(0, 3).every((c) => c.position < 0)).toBe(true);
+  expect(Object.fromEntries(patchCalls.slice(3).map((c) => [c.playId, c.position]))).toEqual({
+    'play-b': 10, 'play-c': 20, 'play-a': 30,
+  });
+  expect(patchCalls.some((c) => c.playId === 'play-d')).toBe(false);
+
+  // One saved order: List view shows the same sequence.
+  await page.locator('button[title="List view — drag to reorder"]').click();
+  await expect.poll(() => rowNames(page)).toEqual(['Play B', 'Play C', 'Play A', 'Play D']);
+});
+
+test('PlaybooksPage Grid: a plain click on Edit Play still opens the play', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockPlaybookWithPlays(page, FOUR_PLAYS);
+  const card = gridCard(page, 'Play B');
+  await card.hover();
+  await card.getByRole('button', { name: 'Edit Play' }).click();
+  await expect(page).toHaveURL(/\/designer\?play=play-b$/);
+});
+
+test('PlaybooksPage Grid: a drag that starts on Edit Play and drops back in place does not open the play', async ({ page }) => {
+  // A drag that ends with the card back in its own slot leaves that card's
+  // Edit button under the pointer, so the browser fires a click on it — which
+  // would open the editor. @dnd-kit's PointerSensor stops click propagation
+  // for 50ms once a drag activates; this pins that behaviour (verified to fail
+  // with that listener patched out). A drag that moves the card ends over a
+  // different element, so no click fires there anyway.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const patchCalls = await mockPlaybookWithPlays(page, FOUR_PLAYS);
+  const card = gridCard(page, 'Play A');
+  await card.hover();
+  const edit = (await card.getByRole('button', { name: 'Edit Play' }).boundingBox())!;
+  const start = { x: edit.x + edit.width / 2, y: edit.y + edit.height / 2 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 40, start.y + 10, { steps: 6 }); // a real drag…
+  await page.mouse.move(start.x, start.y, { steps: 6 });           // …brought back
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  await expect(page).toHaveURL(/\/playbooks/);
+  expect(await gridNames(page)).toEqual(['Play A', 'Play B', 'Play C', 'Play D']);
+  expect(patchCalls).toHaveLength(0);
+  // And the guard is one-shot: the next real click still opens the play.
+  await card.getByRole('button', { name: 'Edit Play' }).click();
+  await expect(page).toHaveURL(/\/designer\?play=play-a$/);
+});
+
+test('PlaybooksPage Grid: a failed reorder write rolls the visible order back', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockPlaybookWithPlays(page, FOUR_PLAYS.slice(0, 2), () => true);
+  page.once('dialog', (d) => d.accept());
+  const title = (await page.getByText('Play A', { exact: true }).boundingBox())!;
+  await mouseDragTo(page, { x: title.x + title.width / 2, y: title.y + title.height / 2 }, 'Play B');
+  await expect.poll(() => gridNames(page)).toEqual(['Play A', 'Play B']);
+});
+
+test.describe('Grid reorder on a touch screen', () => {
+  // Tall enough that Play A and Play B (one column on a phone) are both on
+  // screen — CDP touches can't land outside the viewport.
+  test.use({ viewport: { width: 375, height: 1600 }, hasTouch: true });
+
+  async function touchDrag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
+    const client = await page.context().newCDPSession(page);
+    await touchPoints(client, 'touchStart', [{ ...from, id: 1 }]);
+    for (let i = 1; i <= 12; i++) {
+      await touchPoints(client, 'touchMove', [{ x: from.x + ((to.x - from.x) * i) / 12, y: from.y + ((to.y - from.y) * i) / 12, id: 1 }]);
+    }
+    await touchPoints(client, 'touchEnd', []);
+  }
+
+  test('PlaybooksPage Grid: the corner grip is shown and reachable on touch', async ({ page }) => {
+    await mockPlaybookWithPlays(page, FOUR_PLAYS);
+    const grip = page.getByLabel('Drag to reorder Play A');
+    await expect(grip).toBeVisible();
+    expect(await grip.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
+    const b = (await grip.boundingBox())!;
+    const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.getAttribute('aria-label') ?? null,
+      [b.x + b.width / 2, b.y + b.height / 2]);
+    expect(hit).toBe('Drag to reorder Play A');
+  });
+
+  test('PlaybooksPage Grid: dragging a card by its grip reorders it, no hold needed', async ({ page }) => {
+    const patchCalls = await mockPlaybookWithPlays(page, FOUR_PLAYS);
+    await expect.poll(() => gridNames(page)).toEqual(['Play A', 'Play B', 'Play C', 'Play D']);
+    const grip = (await page.getByLabel('Drag to reorder Play A').boundingBox())!;
+    const target = (await gridCard(page, 'Play B').boundingBox())!;
+    await touchDrag(page,
+      { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 },
+      { x: target.x + target.width / 2, y: target.y + target.height / 2 + 20 });
+    await expect.poll(() => gridNames(page)).toEqual(['Play B', 'Play A', 'Play C', 'Play D']);
+    await expect.poll(() => patchCalls.length).toBe(4);
+  });
+
+  test('PlaybooksPage Grid: the same touch drag on the card body (not the grip) does not reorder', async ({ page }) => {
+    const patchCalls = await mockPlaybookWithPlays(page, FOUR_PLAYS);
+    await expect.poll(() => gridNames(page)).toEqual(['Play A', 'Play B', 'Play C', 'Play D']);
+    const title = (await page.getByText('Play A', { exact: true }).boundingBox())!;
+    const target = (await gridCard(page, 'Play B').boundingBox())!;
+    await touchDrag(page,
+      { x: title.x + title.width / 2, y: title.y + title.height / 2 },
+      { x: target.x + target.width / 2, y: target.y + target.height / 2 + 20 });
+    await page.waitForTimeout(300);
+    expect(await gridNames(page)).toEqual(['Play A', 'Play B', 'Play C', 'Play D']);
+    expect(patchCalls).toHaveLength(0);
+  });
 });
 
 test('PlaybooksPage: Simple export in Landscape produces one page per play, no blank spillover pages', async ({ page }) => {
