@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
-import { SortableContext, verticalListSortingStrategy, useSortable, arrayMove } from '@dnd-kit/sortable';
+import { SortableContext, verticalListSortingStrategy, rectSortingStrategy, useSortable, arrayMove } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
   BookOpen,
@@ -84,6 +84,9 @@ export function PlaybooksPage() {
   // left playbooks-list panel.
   const [playsLayout, setPlaysLayout] = useState<'grid' | 'list'>('grid');
   const dndSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+  // Grid cards: a mouse drags the whole card, a finger only the card's grip —
+  // see CardPointerSensor. Same 4px threshold, so a click is still a click.
+  const gridDndSensors = useSensors(useSensor(CardPointerSensor, { activationConstraint: { distance: 4 } }));
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   // Portrait/landscape choice for the export menu below — not persisted,
@@ -334,6 +337,16 @@ export function PlaybooksPage() {
   };
 
   // Reorder plays within the selected playbook (List view drag-and-drop).
+  // Both layouts (List rows, Grid cards) reorder through this.
+  const handlePlayDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const oldIndex = playsInPlaybook.findIndex((p) => p.id === active.id);
+    const newIndex = playsInPlaybook.findIndex((p) => p.id === over.id);
+    if (oldIndex === -1 || newIndex === -1) return;
+    handleReorderPlays(oldIndex, newIndex);
+  };
+
   const handleReorderPlays = async (oldIndex: number, newIndex: number) => {
     if (!selectedPlaybook || oldIndex === newIndex) return;
 
@@ -1127,7 +1140,7 @@ export function PlaybooksPage() {
                         <div className="flex items-center bg-board rounded-lg border border-chalk/10 p-0.5">
                           <button
                             onClick={() => setPlaysLayout('grid')}
-                            title="Grid view"
+                            title="Grid view — drag to reorder"
                             aria-pressed={playsLayout === 'grid'}
                             className={`tap-target flex items-center justify-center p-1.5 rounded-md transition-colors ${
                               playsLayout === 'grid' ? 'bg-primary/20 text-primary' : 'text-chalk/50 hover:text-chalk'
@@ -1298,74 +1311,79 @@ export function PlaybooksPage() {
                       </button>
                     </div>
                   ) : playsLayout === 'grid' ? (
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                      {playsInPlaybook.map((play) => (
-                        <PlayCard
-                          key={play.id}
-                          play={play}
-                          tone="inPanel"
-                          overlay={
-                            /* touch-always-visible: on a phone there is no
-                               hover, so without it Edit/Vs/Remove simply do
-                               not exist here — and this grid is the default
-                               layout. See the @media (hover: none) rule in
-                               index.css. */
-                            <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 touch-always-visible transition-opacity flex items-center justify-center gap-2">
-                              <button
-                                onClick={() => handleEditPlay(play.id)}
-                                className="tap-target px-3 py-2 bg-white text-black rounded-lg text-sm font-medium"
+                    // Reorder like home-screen icons: cards reflow around the
+                    // one being dragged (rectSortingStrategy). Same saved order
+                    // as List view — handlePlayDragEnd → handleReorderPlays.
+                    <DndContext
+                      sensors={gridDndSensors}
+                      collisionDetection={closestCenter}
+                      onDragEnd={handlePlayDragEnd}
+                    >
+                      <SortableContext items={playsInPlaybook.map((p) => p.id)} strategy={rectSortingStrategy}>
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                          {playsInPlaybook.map((play) => (
+                            <SortablePlayCard key={play.id} play={play}>
+                              <PlayCard
+                                play={play}
+                                tone="inPanel"
+                                overlay={
+                                  /* touch-always-visible: on a phone there is no
+                                     hover, so without it Edit/Vs/Remove simply do
+                                     not exist here — and this grid is the default
+                                     layout. See the @media (hover: none) rule in
+                                     index.css. */
+                                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 touch-always-visible transition-opacity flex items-center justify-center gap-2">
+                                    <button
+                                      onClick={() => handleEditPlay(play.id)}
+                                      className="tap-target px-3 py-2 bg-white text-black rounded-lg text-sm font-medium"
+                                    >
+                                      Edit Play
+                                    </button>
+                                    {/* Offense only — the vs. view draws this play
+                                        under a defense, so a defensive play here
+                                        would just stack two defenses. */}
+                                    {play.type === 'offense' && (
+                                      <Link
+                                        to={`/vs?play=${play.id}`}
+                                        title="View this play against your defensive plays"
+                                        className="tap-target flex items-center justify-center p-2 bg-white text-black hover:bg-chalk rounded-lg transition-colors"
+                                      >
+                                        <Shield className="h-4 w-4" />
+                                      </Link>
+                                    )}
+                                    <button
+                                      onClick={() => removePlayFromPlaybook(play)}
+                                      title="Remove from this playbook"
+                                      className="tap-target flex items-center justify-center p-2 bg-white text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </button>
+                                  </div>
+                                }
                               >
-                                Edit Play
-                              </button>
-                              {/* Offense only — the vs. view draws this play
-                                  under a defense, so a defensive play here
-                                  would just stack two defenses. */}
-                              {play.type === 'offense' && (
-                                <Link
-                                  to={`/vs?play=${play.id}`}
-                                  title="View this play against your defensive plays"
-                                  className="tap-target flex items-center justify-center p-2 bg-white text-black hover:bg-chalk rounded-lg transition-colors"
-                                >
-                                  <Shield className="h-4 w-4" />
-                                </Link>
-                              )}
-                              <button
-                                onClick={() => removePlayFromPlaybook(play)}
-                                title="Remove from this playbook"
-                                className="tap-target flex items-center justify-center p-2 bg-white text-red-500 hover:bg-red-50 rounded-lg transition-colors"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          }
-                        >
-                          <h3 className="font-medium text-chalk mb-1 line-clamp-1">
-                            {play.name}
-                          </h3>
-                          {play.description && (
-                            <p className="text-sm text-chalk/70 line-clamp-2 mb-2">
-                              {play.description}
-                            </p>
-                          )}
-                          <div className="mt-auto flex items-center justify-between text-xs text-chalk/50">
-                            <span className="capitalize">{play.type}</span>
-                            <span>{new Date(play.created_at).toLocaleDateString()}</span>
-                          </div>
-                        </PlayCard>
-                      ))}
-                    </div>
+                                <h3 className="font-medium text-chalk mb-1 line-clamp-1">
+                                  {play.name}
+                                </h3>
+                                {play.description && (
+                                  <p className="text-sm text-chalk/70 line-clamp-2 mb-2">
+                                    {play.description}
+                                  </p>
+                                )}
+                                <div className="mt-auto flex items-center justify-between text-xs text-chalk/50">
+                                  <span className="capitalize">{play.type}</span>
+                                  <span>{new Date(play.created_at).toLocaleDateString()}</span>
+                                </div>
+                              </PlayCard>
+                            </SortablePlayCard>
+                          ))}
+                        </div>
+                      </SortableContext>
+                    </DndContext>
                   ) : (
                     <DndContext
                       sensors={dndSensors}
                       collisionDetection={closestCenter}
-                      onDragEnd={(event: DragEndEvent) => {
-                        const { active, over } = event;
-                        if (!over || active.id === over.id) return;
-                        const oldIndex = playsInPlaybook.findIndex((p) => p.id === active.id);
-                        const newIndex = playsInPlaybook.findIndex((p) => p.id === over.id);
-                        if (oldIndex === -1 || newIndex === -1) return;
-                        handleReorderPlays(oldIndex, newIndex);
-                      }}
+                      onDragEnd={handlePlayDragEnd}
                     >
                       <SortableContext items={playsInPlaybook.map((p) => p.id)} strategy={verticalListSortingStrategy}>
                         <div className="space-y-2">
@@ -1552,6 +1570,70 @@ function SortablePlayRow({
         className="tap-target shrink-0 flex items-center justify-center p-2 text-chalk/40 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-colors"
       >
         <Trash2 className="h-4 w-4" />
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Grid cards start a drag on a mouse press anywhere on the card, but on a
+ * touch (or pen) press only from the card's grip ([data-drag-handle]). On a
+ * phone a touch on a card has to mean either "scroll the page" or "move this
+ * card"; the grip answers that without the long-press iOS uses.
+ *
+ * What actually keeps the rest of the card scrolling is that only the grip is
+ * `touch-none` — the browser claims a touch on the card body as a scroll and
+ * cancels the pointer before a drag can start. This touch rule is the second
+ * layer. Don't add `touch-none` to the card: the smoke test "the same touch
+ * drag on the card body … does not reorder" fails if you do.
+ */
+class CardPointerSensor extends PointerSensor {
+  static activators = [
+    {
+      eventName: 'onPointerDown' as const,
+      handler: ({ nativeEvent: e }: React.PointerEvent) =>
+        e.isPrimary
+        && e.button === 0
+        && (e.pointerType === 'mouse' || Boolean((e.target as Element | null)?.closest('[data-drag-handle]'))),
+    },
+  ];
+}
+
+// One draggable card in the plays-in-playbook Grid view. The whole card is
+// the drag source (see CardPointerSensor for who may start a drag from where);
+// the corner grip is what a finger uses, and on touch screens it's always
+// shown (touch-always-visible), on hover otherwise.
+function SortablePlayCard({ play, children }: { play: PlayInPlaybook; children: React.ReactNode }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: play.id });
+  const style: React.CSSProperties = {
+    transform: [CSS.Transform.toString(transform), isDragging ? 'scale(1.03)' : ''].filter(Boolean).join(' ') || undefined,
+    transition,
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      {...listeners}
+      // The browser's own image/link drag would hijack a mouse drag that
+      // starts on the thumbnail.
+      onDragStart={(e) => e.preventDefault()}
+      className={`group relative rounded-lg [@media(hover:hover)]:cursor-grab ${
+        isDragging ? 'z-10 shadow-2xl ring-2 ring-primary/60 [@media(hover:hover)]:cursor-grabbing' : ''
+      }`}
+    >
+      {children}
+      {/* dnd-kit's accessibility attributes go on the grip, not the card —
+          the card already contains real buttons (Edit, Remove). */}
+      <button
+        type="button"
+        {...attributes}
+        data-drag-handle=""
+        title="Drag to reorder"
+        aria-label={`Drag to reorder ${play.name}`}
+        className="tap-target absolute top-1.5 left-1.5 z-20 flex items-center justify-center rounded-md bg-board/85 border border-chalk/20 p-1.5 text-chalk/80 shadow touch-none opacity-0 group-hover:opacity-100 touch-always-visible transition-opacity"
+      >
+        <GripVertical className="h-4 w-4" />
       </button>
     </div>
   );
