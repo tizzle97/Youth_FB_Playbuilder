@@ -113,7 +113,7 @@ let cached: PreviewPlay[] | null = null;
  * render is a full field draw.
  *
  * Returns names with empty images if a 2D context isn't available (jsdom, a
- * locked-down browser); generateWristbandHTML renders its own placeholder for
+ * locked-down browser); planWristbandPages draws its own placeholder for
  * a falsy image, and text-only mode never needs one.
  */
 export function demoWristbandPlays(): PreviewPlay[] {

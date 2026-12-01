@@ -1,5 +1,6 @@
 import { test, expect, Page } from '@playwright/test';
 import { readFileSync } from 'fs';
+import { downloadPdf } from './pdfHelpers';
 
 // Same session-seeding trick as designer.spec.ts — supabase-js reads the
 // session from localStorage under a key derived from VITE_SUPABASE_URL.
@@ -286,7 +287,7 @@ test('B-36 (1): export is Pro-gated — free accounts see the upgrade prompt', a
   await expect(page.getByText('Matchup export is a Pro feature')).toHaveCount(0);
 });
 
-test('B-36 (1): Pro accounts can download the current matchup and print the whole deck', async ({ page }) => {
+test('B-36 (1): Pro accounts can download the current matchup (PNG and PDF) and the whole deck as one PDF', async ({ page }) => {
   await mockBackend(page, DEFENSES);
   await page.route('**/rest/v1/subscriptions**', (route) =>
     route.fulfill({
@@ -307,6 +308,19 @@ test('B-36 (1): Pro accounts can download the current matchup and print the whol
   await page.getByRole('button', { name: 'Download PNG' }).click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe('smash-concept-vs-cover-2-zone.png');
+
+  // The matchup as a one-page PDF, and the whole deck as one PDF with a page
+  // per defense — never split across pages.
+  const matchup = await downloadPdf(page, () => page.getByRole('button', { name: 'Download PDF' }).click());
+  expect(matchup.filename).toBe('smash-concept-vs-cover-2-zone.pdf');
+  expect(matchup.pages).toHaveLength(1);
+  expect(matchup.pages[0].images).toEqual([{ width: 1650, height: 1275 }]);
+  expect(matchup.pages[0].text).toEqual(expect.arrayContaining(['Smash Concept', 'vs. Cover 2 Zone']));
+
+  const deck = await downloadPdf(page, () => page.getByRole('button', { name: /Download full deck/ }).click());
+  expect(deck.filename).toBe('smash-concept-deck.pdf');
+  expect(deck.pages).toHaveLength(2);
+  expect(deck.pages.every((p) => p.images.length === 1)).toBe(true);
 });
 
 test('B-36 (1): export modal has no "whole deck" section when the deck is empty', async ({ page }) => {
