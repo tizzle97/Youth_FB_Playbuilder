@@ -654,7 +654,7 @@ export default function AccountSettings() {
                   >
                     <option value="simple">Simple (1 per page)</option>
                     <option value="detailed">Detailed (1 per page)</option>
-                    <option value="grid">Grid (all on one page)</option>
+                    <option value="grid">Grid (6 per page)</option>
                   </select>
                 </div>
               </div>

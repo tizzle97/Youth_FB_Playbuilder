@@ -2,6 +2,7 @@ import { test, expect, Page, CDPSession } from '@playwright/test';
 import { readFileSync } from 'fs';
 import { zoneConnectorVisible, REF_SIZE, PLAYER_SIZE, iconScaleForCount } from '../../src/lib/renderPlayScene';
 import { DEFAULT_ROSTERS } from '../../src/components/designer/rosters';
+import { downloadPdf } from './pdfHelpers';
 
 // Mocked-session tests must seed localStorage under the same key the real
 // supabase-js client reads (`sb-<project-ref>-auth-token`, derived from
@@ -2516,74 +2517,50 @@ test('export gates (B-2): playbook PDF formats are Pro-locked, single-play stays
 
   // Free single-play export is unaffected.
   await page.getByText('Single Play Sheet').click();
-  await expect(page.getByRole('button', { name: /Print Play/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download PDF' })).toBeVisible();
 });
 
-test('single-play export prints via a generated window, pulling in no PDF library', async ({ page }) => {
-  // Every export path — including the free single-play sheet — builds HTML and
-  // hands it to window.print(). It does NOT generate the PDF in-app.
+test('single-play export downloads a real PDF; pdf-lib loads only on export, never jsPDF/html2canvas', async ({ page }) => {
+  // Exports are real PDFs laid out page by page (src/lib/print) — HTML handed
+  // to window.print() let iPhone Safari split plays across pages.
   //
-  // This is a regression guard for a real trap: PlayDesigner carried a
-  // jsPDF-based `handleExportToPDF` from the original scaffold that was passed
-  // to ExportModal as `onExport` and never once called, in any commit. It kept
-  // jspdf + html2canvas (~590KB) in the dependency tree, and a security audit
-  // read it as the live export path and mis-scored a critical jsPDF CVE as
-  // reachable. Dead code that *looks* load-bearing is worse than no code, so
-  // assert the real mechanism rather than trusting the imports.
-  const opened: string[] = [];
-  await page.exposeFunction('__recordPrintDoc', (html: string) => { opened.push(html); });
-  await page.addInitScript(() => {
-    window.open = () => {
-      let buf = '';
-      return {
-        document: {
-          open() {}, close() {},
-          write(html: string) {
-            buf += html;
-            (window as unknown as { __recordPrintDoc: (h: string) => void }).__recordPrintDoc(buf);
-          },
-        },
-        focus() {}, print() {}, closed: false,
-      } as unknown as Window;
-    };
-  });
+  // History worth keeping: the scaffold once carried a jsPDF-based export that
+  // was never called, which kept jspdf + html2canvas (~590KB) in the tree and
+  // got a critical jsPDF CVE mis-scored as reachable. So: the PDF library here
+  // is pdf-lib (no HTML rasterizing), it loads only when someone exports, and
+  // this asserts it really is the live path rather than trusting the imports.
+  // Every script request, recorded by Playwright — not the page's
+  // resource-timing list, whose default 250-entry buffer the dev server's
+  // hundreds of module requests overflow, silently dropping later ones.
+  const requested: string[] = [];
+  page.on('request', (r) => requested.push(r.url()));
+  const loaded = async (pattern: RegExp) => requested.filter((u) => pattern.test(u));
 
   await openDesigner(page);
+  await btn(page, 'Player Q').click();
+  const spot = await canvasPoint(page, 0.5, 0.65);
+  await page.mouse.click(spot.x, spot.y);
+  expect(await loaded(/pdf-lib/)).toEqual([]);
+
   await page.getByRole('button', { name: 'Export' }).click();
   await page.getByText('Single Play Sheet').click();
-  await page.getByRole('button', { name: /Print Play/ }).first().click();
+  await page.getByPlaceholder('Enter play name...').fill('Trips Right Flood');
+  const pdf = await downloadPdf(page, () => page.getByRole('button', { name: 'Download PDF' }).click());
 
-  // The print document is real, generated HTML — not a PDF blob.
-  await expect.poll(() => opened.length, { timeout: 5000 }).toBeGreaterThan(0);
-  expect(opened.join('')).toContain('@media print');
+  expect(pdf.filename).toBe('trips-right-flood.pdf');
+  expect(pdf.pages).toHaveLength(1);
+  expect(pdf.pages[0]).toMatchObject({ width: 612, height: 792 });
+  // The diagram at full print resolution, not a thumbnail.
+  expect(pdf.pages[0].images).toEqual([{ width: 1650, height: 1275 }]);
+  expect(pdf.pages[0].text).toContain('Trips Right Flood');
+  // Free plan keeps its credit line.
+  expect(pdf.pages[0].text).toContain('Made with playbuilderpro.com');
 
-  // No PDF/canvas-rasterizing library may be pulled into this flow.
-  const heavy = await page.evaluate(() =>
-    performance.getEntriesByType('resource')
-      .map((e) => e.name)
-      .filter((n) => /jspdf|html2canvas/i.test(n)),
-  );
-  expect(heavy).toEqual([]);
+  expect((await loaded(/pdf-lib/)).length).toBeGreaterThan(0);
+  expect(await loaded(/jspdf|html2canvas/)).toEqual([]);
 });
 
-test('single-play export: multi-line notes survive as <br>, no leftover theme color', async ({ page }) => {
-  // Every export generator used to interpolate the coach's notes raw — no
-  // escaping, no newline handling — so a multi-line description collapsed
-  // into one run-on line. Also guards the black/white chrome unification:
-  // every generator used to hand-roll its own shade of blue (#2563eb /
-  // #1e40af); they now share exportStyles.ts's tokens.
-  const opened: string[] = [];
-  await page.exposeFunction('__recordExportHTML', (html: string) => { opened.push(html); });
-  await page.addInitScript(() => {
-    window.open = () => ({
-      document: {
-        open() {}, close() {},
-        write(html: string) { (window as unknown as { __recordExportHTML: (h: string) => void }).__recordExportHTML(html); },
-      },
-      focus() {}, print() {}, closed: false,
-    } as unknown as Window);
-  });
-
+test('single-play export: multi-line notes keep their line breaks', async ({ page }) => {
   await openDesigner(page);
   await page.getByRole('button', { name: 'Export' }).click();
   await page.getByText('Single Play Sheet').click();
@@ -2591,49 +2568,26 @@ test('single-play export: multi-line notes survive as <br>, no leftover theme co
   await page.getByPlaceholder('Describe the play execution, reads, coaching points...').fill(
     'Read the flat defender.\nIf he sits, throw the out.',
   );
-  await page.getByRole('button', { name: /Print Play/ }).first().click();
-
-  await expect.poll(() => opened.length, { timeout: 5000 }).toBeGreaterThan(0);
-  const html = opened.join('');
-  expect(html).toContain('Read the flat defender.<br>If he sits, throw the out.');
-  expect(html).not.toMatch(/#2563eb|#1e40af|#f59e0b/i);
+  const pdf = await downloadPdf(page, () => page.getByRole('button', { name: 'Download PDF' }).click());
+  // Two separate lines on the page, not one run-on line.
+  expect(pdf.pages[0].text).toEqual(expect.arrayContaining(['Read the flat defender.', 'If he sits, throw the out.']));
 });
 
-test('single-play export: Landscape flips @page size and content min-height', async ({ page }) => {
-  const opened: string[] = [];
-  await page.exposeFunction('__recordLandscapeHTML', (html: string) => { opened.push(html); });
-  await page.addInitScript(() => {
-    window.open = () => ({
-      document: {
-        open() {}, close() {},
-        write(html: string) { (window as unknown as { __recordLandscapeHTML: (h: string) => void }).__recordLandscapeHTML(html); },
-      },
-      focus() {}, print() {}, closed: false,
-    } as unknown as Window);
-  });
-
+test('single-play export: Landscape produces one landscape page', async ({ page }) => {
   await openDesigner(page);
   await page.getByRole('button', { name: 'Export' }).click();
   await page.getByText('Single Play Sheet').click();
   await page.getByPlaceholder('Enter play name...').fill('Landscape Test');
   await page.getByRole('button', { name: 'Landscape' }).click();
-  await page.getByRole('button', { name: /Print Play/ }).first().click();
-
-  await expect.poll(() => opened.length, { timeout: 5000 }).toBeGreaterThan(0);
-  const html = opened.join('');
-  // Explicit swapped dimensions, not the `landscape` keyword — same
-  // technique as the wristband sheet (see paperPageSize()).
-  expect(html).toMatch(/@page\s*\{\s*size:\s*11in 8\.5in;/);
-  expect(html).toMatch(/\.page\s*\{[^}]*min-height:\s*7in;/);
+  const pdf = await downloadPdf(page, () => page.getByRole('button', { name: 'Download PDF' }).click());
+  expect(pdf.pages).toHaveLength(1);
+  expect(pdf.pages[0]).toMatchObject({ width: 792, height: 612 });
 });
 
-test('wristband text-only: black header row, alternating stripes, bold outer border', async ({ page }) => {
-  // Matches a supplied reference coach-sheet: black "Play #"/"Play" header,
-  // bold 3px outer border, alternating grey/white row shading, and numbers
-  // rendered with a trailing period ("1.") — none of which existed before
-  // this styling pass (the table previously had no header row at all).
-  // Wristband is a Pro-only format, so this needs a Pro session — same
-  // pattern as the "Pro accounts see playbook formats unlocked" test below.
+test('wristband text-only: a landscape PDF with the numbered Play # sheet', async ({ page }) => {
+  // The sheet's look (black header, alternating stripes, bold outer border) is
+  // pinned exactly in print-layout.spec.ts; this proves the real export
+  // produces it. Wristband is a Pro-only format, so this needs a Pro session.
   const userJson = {
     id: '33333333-3333-3333-3333-333333333333',
     aud: 'authenticated', role: 'authenticated', email: 'pro-coach-2@example.com',
@@ -2651,18 +2605,6 @@ test('wristband text-only: black header row, alternating stripes, bold outer bor
   await page.route('**/rest/v1/subscriptions**', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ plan: 'pro', current_period_end: null }) }));
 
-  const opened: string[] = [];
-  await page.exposeFunction('__recordWristbandHTML', (html: string) => { opened.push(html); });
-  await page.addInitScript(() => {
-    window.open = () => ({
-      document: {
-        open() {}, close() {},
-        write(html: string) { (window as unknown as { __recordWristbandHTML: (h: string) => void }).__recordWristbandHTML(html); },
-      },
-      focus() {}, print() {}, closed: false,
-    } as unknown as Window);
-  });
-
   await openDesigner(page);
   await btn(page, 'Player Q').click();
   const spot = await canvasPoint(page, 0.4, 0.65);
@@ -2671,15 +2613,12 @@ test('wristband text-only: black header row, alternating stripes, bold outer bor
   await page.getByRole('button', { name: 'Export' }).click();
   await page.getByText('Wristband Sheet').click();
   await page.getByText('Text only').click();
-  await page.getByRole('button', { name: /Print Playbook/ }).click();
+  const pdf = await downloadPdf(page, () => page.getByRole('button', { name: 'Download PDF' }).click());
 
-  await expect.poll(() => opened.length, { timeout: 5000 }).toBeGreaterThan(0);
-  const html = opened.join('');
-  expect(html).toContain('<thead>');
-  expect(html).toContain('Play #');
-  expect(html).toMatch(/border:\s*3px solid #000/);
-  expect(html).toMatch(/tbody tr:nth-child\(odd\) td\s*\{\s*background:\s*#d9d9d9/);
-  expect(html).toMatch(/class="wb-num">1\.</);
+  expect(pdf.pages).toHaveLength(1);
+  expect(pdf.pages[0].width).toBeGreaterThan(pdf.pages[0].height);
+  expect(pdf.pages[0].text).toEqual(expect.arrayContaining(['Play #', '1.']));
+  expect(pdf.pages[0].images).toHaveLength(0); // text-only
 });
 
 test('export gates (B-2): Pro accounts see playbook formats unlocked', async ({ page }) => {
@@ -2723,7 +2662,7 @@ test('export gates (B-2): Pro accounts see playbook formats unlocked', async ({ 
   await expect(page.getByText('Pro', { exact: true })).toHaveCount(0);
 
   await page.getByText('Playbook Grid').click();
-  await expect(page.getByRole('button', { name: /Print Playbook/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download PDF' })).toBeVisible();
   await expect(page.getByText('is a Pro feature')).toHaveCount(0);
 });
 
@@ -3187,19 +3126,23 @@ test('PlaybooksPage: play count reflects the actual number of plays, not always 
  * PlaybooksPage — drag-to-reorder plays within a playbook (List view).
  * ──────────────────────────────────────────────────────────────────────────── */
 
-type PlayFixture = { id: string; name: string; order_position: number; thumbnail?: string };
+type PlayFixture = {
+  id: string; name: string; order_position: number; thumbnail?: string;
+  canvas_data?: string; description?: string; metadata?: Record<string, unknown>;
+};
 
-function playbookPlaysRow({ id, name, order_position, thumbnail = '' }: PlayFixture) {
+function playbookPlaysRow({ id, name, order_position, thumbnail = '', canvas_data, description = '', metadata = {} }: PlayFixture) {
   return {
     order_position,
     plays: {
       id,
       name,
-      description: '',
+      description,
       thumbnail,
+      ...(canvas_data ? { canvas_data } : {}),
       created_at: '2025-09-01T00:00:00Z',
       type: 'offense',
-      metadata: {},
+      metadata,
     },
   };
 }
@@ -3619,54 +3562,83 @@ test.describe('Grid reorder on a touch screen', () => {
   });
 });
 
-test('PlaybooksPage: Simple export in Landscape produces one page per play, no blank spillover pages', async ({ page }) => {
-  // Regression: .diagram-image's max-height (600px) was sized for portrait's
-  // ~9.5in usable page height. Landscape's usable height is only ~7in, so
-  // title + 600px image didn't fit on one physical page — every play's sheet
-  // silently spilled a near-empty second page, printing as
-  // content/blank/content/blank for a multi-play playbook (reported live).
-  const dataUrl = await page.evaluate(() => {
+/** A tiny stand-in thumbnail (66×51), so a test can tell it apart from a
+ *  full-resolution redraw (1650×1275) in the exported PDF. */
+async function tinyThumbnail(page: Page) {
+  return page.evaluate(() => {
     const c = document.createElement('canvas');
-    c.width = 1650; c.height = 1275;
+    c.width = 66; c.height = 51;
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 1650, 1275);
-    ctx.fillStyle = '#000'; ctx.fillRect(100, 100, 1450, 1075);
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 66, 51);
+    ctx.fillStyle = '#000'; ctx.fillRect(5, 5, 56, 41);
     return c.toDataURL('image/png');
   });
+}
 
-  const opened: string[] = [];
-  await page.exposeFunction('__recordSimpleExportHTML', (html: string) => { opened.push(html); });
-  await page.addInitScript(() => {
-    window.open = () => ({
-      document: {
-        open() {}, close() {},
-        write(html: string) { (window as unknown as { __recordSimpleExportHTML: (h: string) => void }).__recordSimpleExportHTML(html); },
-      },
-      focus() {}, print() {}, closed: false,
-    } as unknown as Window);
-  });
+const QB_PLAY = JSON.stringify({ version: 4, paths: [], playerIcons: [{ x: 0.5, y: 0.66, letter: 'Q', color: '#3B82F6' }], zones: [], textBoxes: [] });
 
+test('PlaybooksPage: Simple export (Landscape) is one landscape page per play, nothing split or spilled', async ({ page }) => {
+  // Regression history: the HTML version's diagram height was sized for
+  // portrait, so in landscape every play spilled a near-blank second page —
+  // and on iPhone, which ignores @page, plays were printed cut in half.
+  await page.goto('/');
+  const thumb = await tinyThumbnail(page);
   await mockPlaybookWithPlays(page, [
-    { id: 'play-a', name: 'Play A', order_position: 10, thumbnail: dataUrl },
-    { id: 'play-b', name: 'Play B', order_position: 20, thumbnail: dataUrl },
-    { id: 'play-c', name: 'Play C', order_position: 30, thumbnail: dataUrl },
+    { id: 'play-a', name: 'Play A', order_position: 10, thumbnail: thumb },
+    { id: 'play-b', name: 'Play B', order_position: 20, thumbnail: thumb },
+    { id: 'play-c', name: 'Play C', order_position: 30, thumbnail: thumb, canvas_data: QB_PLAY },
   ], undefined, 'pro');
 
   await page.getByRole('button', { name: 'Export PDF' }).click();
   await page.getByRole('button', { name: 'Landscape' }).click();
-  await page.getByText('Simple (1 per page)').click();
+  const pdf = await downloadPdf(page, () => page.getByText('Simple (1 per page)').click());
 
-  await expect.poll(() => opened.length, { timeout: 5000 }).toBeGreaterThan(0);
-  const html = opened.join('');
+  expect(pdf.filename).toBe('game-plan-simple.pdf');
+  expect(pdf.pages).toHaveLength(3);
+  for (const p of pdf.pages) {
+    expect(p).toMatchObject({ width: 792, height: 612 });
+    expect(p.images).toHaveLength(1);
+  }
+  expect(pdf.pages.map((p) => p.text[0])).toEqual(['Play A', 'Play B', 'Play C']);
+  // A play with its drawing data is redrawn at print resolution; without it
+  // the export falls back to the stored thumbnail.
+  expect(pdf.pages[0].images[0]).toEqual({ width: 66, height: 51 });
+  expect(pdf.pages[2].images[0]).toEqual({ width: 1650, height: 1275 });
+});
 
-  // Real print pagination (not just a byte/text check): Chromium's PDF
-  // export only honors the document's own @page size when explicitly asked.
-  const printPage = await page.context().newPage();
-  await printPage.setContent(html, { waitUntil: 'load' });
-  const pdf = await printPage.pdf({ preferCSSPageSize: true });
-  const pageCount = (pdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g) ?? []).length;
-  expect(pageCount).toBe(3); // one per play — not 6 (a blank spillover after each)
-  await printPage.close();
+test('PlaybooksPage: Grid export puts 6 plays per page, each with a one-line "N. Name · Formation" caption', async ({ page }) => {
+  await page.goto('/');
+  const thumb = await tinyThumbnail(page);
+  await mockPlaybookWithPlays(page, Array.from({ length: 7 }, (_, i) => ({
+    id: `play-${i}`, name: `Play ${i + 1}`, order_position: (i + 1) * 10, thumbnail: thumb,
+    metadata: i === 0 ? { formation: 'Trips Right' } : {},
+  })), undefined, 'pro');
+
+  await page.getByRole('button', { name: 'Export PDF' }).click();
+  const pdf = await downloadPdf(page, () => page.getByText('Grid (6 per page)').click());
+
+  expect(pdf.pages).toHaveLength(2);
+  expect(pdf.pages.map((p) => p.images.length)).toEqual([6, 1]);
+  expect(pdf.pages[0]).toMatchObject({ width: 612, height: 792 });
+  expect(pdf.pages[0].text).toEqual(expect.arrayContaining(['1. Play 1', '6. Play 6']));
+  expect(pdf.pages[0].text.some((t) => t.includes('Trips Right'))).toBe(true);
+  expect(pdf.pages[1].text).toEqual(expect.arrayContaining(['7. Play 7', 'Page 2 of 2']));
+});
+
+test('PlaybooksPage: Detailed export is one page per play with its notes', async ({ page }) => {
+  await page.goto('/');
+  const thumb = await tinyThumbnail(page);
+  await mockPlaybookWithPlays(page, [
+    { id: 'play-a', name: 'Play A', order_position: 10, thumbnail: thumb, description: 'Hit the flat.\nThen the corner.', metadata: { formation: 'Spread', situation: '3rd & short' } },
+    { id: 'play-b', name: 'Play B', order_position: 20, thumbnail: thumb },
+  ], undefined, 'pro');
+
+  await page.getByRole('button', { name: 'Export PDF' }).click();
+  const pdf = await downloadPdf(page, () => page.getByText('Detailed (1 per page)').click());
+
+  expect(pdf.pages).toHaveLength(2);
+  expect(pdf.pages[0].text).toEqual(expect.arrayContaining(['Play A', 'Notes', 'Hit the flat.', 'Then the corner.', 'Situation: 3rd & short']));
+  expect(pdf.pages[1].text).toContain('Play B');
 });
 
 /* ────────────────────────────────────────────────────────────────────────────

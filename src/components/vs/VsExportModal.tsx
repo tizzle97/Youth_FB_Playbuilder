@@ -1,8 +1,6 @@
 import React from 'react';
-import { X, Download, Printer, Layers } from 'lucide-react';
+import { X, Download, FileText, Layers } from 'lucide-react';
 import { renderOverlayScene, EXPORT_WIDTH, EXPORT_HEIGHT, type SceneLayer } from '../../lib/renderPlayScene';
-import { paperPageSize, escapeHtml } from '../../lib/userPreferences';
-import { EXPORT_ACCENT_RULE, EXPORT_INK, EXPORT_HAIRLINE } from '../../lib/exportStyles';
 
 // ---------------------------------------------
 // Export options for the read-only "vs. defense" view (B-36 follow-up #1):
@@ -51,82 +49,17 @@ function downloadDataURL(dataURL: string, filename: string) {
   a.click();
 }
 
-function matchupPageHTML(dataURL: string, offenseName: string, defenseName: string | null): string {
-  return `
-    <div class="matchup-page">
-      <div class="matchup-header">
-        <div class="matchup-title">${escapeHtml(offenseName)}</div>
-        ${defenseName ? `<div class="matchup-subtitle">vs. ${escapeHtml(defenseName)}</div>` : ''}
-      </div>
-      <div class="matchup-image"><img src="${dataURL}" alt="" /></div>
-    </div>`;
-}
-
-function buildPrintHTML(pagesHTML: string, docTitle: string): string {
-  return `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${escapeHtml(docTitle)}</title>
-  <style>
-    @page { size: ${paperPageSize('letter')}; margin: 0.5in; }
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { font-family: Arial, sans-serif; color: ${EXPORT_INK}; background: white; }
-    .matchup-page {
-      min-height: 9.5in;
-      display: flex;
-      flex-direction: column;
-      page-break-inside: avoid;
-      page-break-after: always;
-    }
-    .matchup-page:last-child { page-break-after: auto; }
-    .matchup-header {
-      text-align: center;
-      margin-bottom: 20px;
-      padding-bottom: 12px;
-      border-bottom: ${EXPORT_ACCENT_RULE};
-    }
-    .matchup-title {
-      font-size: 22pt;
-      font-weight: bold;
-      color: ${EXPORT_INK};
-      text-transform: uppercase;
-      letter-spacing: 1px;
-    }
-    .matchup-subtitle { font-size: 13pt; color: #555; margin-top: 4px; }
-    .matchup-image { flex: 1; display: flex; align-items: center; justify-content: center; }
-    .matchup-image img {
-      max-width: 100%;
-      max-height: 100%;
-      border: 1px solid ${EXPORT_HAIRLINE};
-      border-radius: 8px;
-    }
-    @media print {
-      body { -webkit-print-color-adjust: exact !important; }
-      .matchup-page { page-break-inside: avoid; }
-    }
-  </style>
-</head>
-<body>${pagesHTML}</body>
-</html>`;
-}
-
-function openPrintWindow(html: string) {
-  const printWindow = window.open('', '_blank', 'width=800,height=600');
-  if (!printWindow) {
-    alert('Popup blocked. Please allow popups for this site and try again.');
-    return;
-  }
-  printWindow.document.open();
-  printWindow.document.write(html);
-  printWindow.document.close();
-  printWindow.onload = () => {
-    setTimeout(() => {
-      printWindow.focus();
-      printWindow.print();
-    }, 500);
-  };
+/** Print sheets are real PDFs laid out in lib/print (loaded only when
+ *  exporting) — one matchup per page, never split across pages. */
+async function saveMatchupPdf(matchups: Array<{ image: string; defenseName: string | null }>, offenseName: string, title: string, suffix: string) {
+  const P = await import('../../lib/print');
+  const pages = matchups.map((m, i) => P.planPlayPage({
+    name: offenseName,
+    details: [m.defenseName ? `vs. ${m.defenseName}` : ''],
+    image: m.image || null,
+    footer: matchups.length > 1 ? `Page ${i + 1} of ${matchups.length}` : null,
+  }, 'letter', 'portrait'));
+  await P.savePdf(pages, title, P.pdfFilename(offenseName, suffix));
 }
 
 export function VsExportModal({
@@ -150,17 +83,27 @@ export function VsExportModal({
     downloadDataURL(dataURL, `${slugify(offenseName)}${suffix}.png`);
   };
 
-  const handlePrintMatchup = () => {
+  const handlePrintMatchup = async () => {
     const dataURL = sceneToDataURL(offenseScene, activeDefenseScene);
     if (!dataURL) return;
-    openPrintWindow(buildPrintHTML(matchupPageHTML(dataURL, offenseName, activeDefenseName), offenseName));
+    try {
+      await saveMatchupPdf([{ image: dataURL, defenseName: activeDefenseName }], offenseName, offenseName, activeDefenseName ? `vs-${slugify(activeDefenseName)}` : '');
+    } catch (error) {
+      console.error('Matchup PDF error:', error);
+      alert('There was an error creating the PDF. Please try again.');
+    }
   };
 
-  const handlePrintDeck = () => {
-    const pagesHTML = deck
-      .map((d) => matchupPageHTML(sceneToDataURL(offenseScene, d.scene), offenseName, d.name))
-      .join('');
-    openPrintWindow(buildPrintHTML(pagesHTML, `${offenseName} — Full Deck`));
+  const handlePrintDeck = async () => {
+    try {
+      await saveMatchupPdf(
+        deck.map((d) => ({ image: sceneToDataURL(offenseScene, d.scene), defenseName: d.name })),
+        offenseName, `${offenseName} \u2014 Full Deck`, 'deck',
+      );
+    } catch (error) {
+      console.error('Deck PDF error:', error);
+      alert('There was an error creating the PDF. Please try again.');
+    }
   };
 
   return (
@@ -193,8 +136,8 @@ export function VsExportModal({
                   onClick={handlePrintMatchup}
                   className="w-full flex items-center gap-3 px-4 py-3 bg-board hover:bg-board-light border border-chalk/10 rounded-lg text-chalk transition-colors"
                 >
-                  <Printer className="h-5 w-5 text-primary shrink-0" />
-                  <span className="text-sm font-medium">Print / Save as PDF</span>
+                  <FileText className="h-5 w-5 text-primary shrink-0" />
+                  <span className="text-sm font-medium">Download PDF</span>
                 </button>
               </div>
             </div>
@@ -208,7 +151,7 @@ export function VsExportModal({
                   className="w-full flex items-center gap-3 px-4 py-3 bg-board hover:bg-board-light border border-chalk/10 rounded-lg text-chalk transition-colors"
                 >
                   <Layers className="h-5 w-5 text-primary shrink-0" />
-                  <span className="text-sm font-medium">Print full deck vs. this play</span>
+                  <span className="text-sm font-medium">Download full deck vs. this play (PDF)</span>
                 </button>
               </div>
             )}

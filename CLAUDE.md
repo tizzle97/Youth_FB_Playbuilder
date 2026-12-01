@@ -234,6 +234,28 @@ changes to billing/auth/RLS/legal/SQL from a feedback report.
   previews (Netlify → Project configuration → Build & deploy → Deploy
   Previews → Netlify Drawer), or test on a local network dev server. #152's
   branch (`feat/designer-lit-turf`) may well have been fine.
+- **Every print export is a real PDF built in `src/lib/print/`** (2026-12-01).
+  They used to be HTML handed to `window.print()`, which left page breaking to
+  the browser — iPhone Safari ignores `@page` size/margins and scales the page,
+  so plays printed cut across sheets, and WebKit ignores `break-inside: avoid`
+  inside CSS grid. Now `layout.ts` plans whole pages as draw ops (every op
+  inside the margin box; one plan page = one PDF page, so nothing can split),
+  `pdf.ts` writes them with **pdf-lib**, `canvas.ts` draws the same ops for
+  on-screen previews (the pricing-page `WristbandPreview`, so it can't drift
+  from the export), and `deliver.ts` downloads the file (not a new tab: blob
+  documents inherit the CSP's `object-src 'none'`). Formats: one play per page
+  (`planPlayPage` — single sheet, simple, detailed, vs. matchup/deck), grid at
+  **6 per page** with a one-line "N. Name · Formation" caption, wristband
+  inserts. Playbook exports redraw each play from `canvas_data` at 1650×1275;
+  the 660×510 thumbnail blurs at page size. Guards: `print-layout.spec.ts`
+  (geometry for every planner × paper × orientation × 1–20 plays) and PDF
+  tests that parse the real download (`tests/smoke/pdfHelpers.ts`).
+  ⚠ **pdf-lib loads only on export** (`await import('lib/print')`) and
+  `layout.ts`/`canvas.ts` must stay free of it — the homepage preview imports
+  them. Text is measured with `fontMetrics.ts`, generated from the PDF
+  standard fonts by `scripts/gen-pdf-font-metrics.mjs` (3.9KB vs. the 175KB
+  `@pdf-lib/standard-fonts`). Never add jsPDF/html2canvas back: dead jsPDF
+  code once got a critical CVE mis-scored as reachable (commit 46d0f36).
 - **⚠ Field geometry is a data migration, not a tweak.** `FIELD_YARDS_ABOVE_LOS
   = 17` / `FIELD_YARDS_BELOW_LOS = 13` in `renderPlayScene.ts` define the one
   universal field used by every game format. Every saved play's normalized

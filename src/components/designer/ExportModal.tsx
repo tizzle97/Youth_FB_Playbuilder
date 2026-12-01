@@ -1,15 +1,15 @@
 import React, { useState } from 'react';
-import { X, FileText, Printer, BookOpen, Grid3X3, Lock, Watch } from 'lucide-react';
+import { X, FileText, Download, BookOpen, Grid3X3, Lock, Watch } from 'lucide-react';
 
 // Import LocalPlayMetadata from the PlayDesigner component
 import type { PlayMetadata } from '../../types/play';
 import { useEntitlement } from '../../lib/entitlements';
 import { UpgradePrompt } from '../UpgradePrompt';
-import { escapeHtml, paperPageSize, pageMinHeight, teamBrandHTML, playTitleHTML, type UserPreferences, type PageOrientation } from '../../lib/userPreferences';
-import {
-  EXPORT_ACCENT_RULE, EXPORT_INK, EXPORT_HAIRLINE, EXPORT_WASH, UNTITLED_PLAY,
-  formatPlayType, exportFooterHTML, NOTES_BLOCK_CSS, notesBlockHTML, generateWristbandHTML,
-} from '../../lib/exportStyles';
+import type { UserPreferences, PageOrientation } from '../../lib/userPreferences';
+import { UNTITLED_PLAY, formatPlayType } from '../../lib/exportStyles';
+import type { PrintPage } from '../../lib/print/layout';
+
+type PrintModule = typeof import('../../lib/print');
 import { WRISTBAND_PRODUCT_NAME, WRISTBAND_WINDOW_SIZE, wristbandProductLink, SHOW_AFFILIATE_DISCLOSURE } from '../../lib/wristbandProducts';
 import { WristbandPreview } from '../WristbandPreview';
 import type { PreviewPlay } from '../../lib/wristbandDemo';
@@ -56,7 +56,7 @@ export function ExportModal({
   const [showMetadataEditor, setShowMetadataEditor] = useState(false);
   const [selectedFormat, setSelectedFormat] = useState<'single-play' | 'detailed-playbook' | 'grid-playbook' | 'wristband-playbook'>('single-play');
   // Wristband-only option: a dense #+name table instead of image cells —
-  // see generateWristbandPlaybookHTML's textOnly branch.
+  // see planWristbandPages' textOnly branch in lib/print/layout.ts.
   const [wristbandTextOnly, setWristbandTextOnly] = useState(false);
   // Portrait/landscape choice per print job (not a persisted preference —
   // a wide formation play and a dense playbook grid may want different
@@ -69,6 +69,7 @@ export function ExportModal({
   // seeing what it produces.
   const [showWristbandPreview, setShowWristbandPreview] = useState(false);
   const { isPro, loading: entitlementLoading } = useEntitlement();
+  const [exporting, setExporting] = useState(false);
 
   // Escape mirrors the header's X button in each view: back out of the
   // metadata editor rather than closing the whole modal when it's open.
@@ -100,422 +101,60 @@ export function ExportModal({
     return '';
   };
 
-  const generateSinglePlayHTML = (playData: PlayData): string => {
-    return `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${escapeHtml(playData.metadata.playName || UNTITLED_PLAY)}</title>
-  <style>
-    @page {
-      size: ${paperPageSize(preferences?.paper_size ?? 'letter', orientation)};
-      margin: 0.75in;
-    }
+  // ── PDF pages (layout lives in lib/print, loaded only when exporting) ──
+  const paper = preferences?.paper_size ?? 'letter';
+  const playbookTitle = preferences?.team_name ? `${preferences.team_name} Playbook` : 'Football Playbook';
+  const detail = (label: string, value: string | undefined | null) => (value ? `${label}: ${value}` : '');
 
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
+  const buildPages = (P: PrintModule, plays: PlayData[]): PrintPage[] => {
+    if (selectedFormat === 'single-play') {
+      const play = plays[0];
+      return [P.planPlayPage({
+        name: play.metadata.playName || UNTITLED_PLAY,
+        details: [
+          detail('Formation', play.metadata.formation),
+          detail('Type', formatPlayType(play.metadata.playType)),
+          detail('Situation', play.metadata.situation),
+          detail('Difficulty', formatPlayType(play.metadata.difficulty)),
+          preferences?.team_name ?? '',
+        ],
+        image: play.canvasDataURL,
+        notes: play.metadata.description,
+        extras: [
+          { label: 'Personnel', value: play.metadata.personnel },
+          { label: 'Expected Yardage', value: play.metadata.yardage },
+          { label: 'Tags', value: play.metadata.tags?.length ? play.metadata.tags.join(', ') : null },
+        ],
+        footer: isPro ? null : 'Made with playbuilderpro.com',
+      }, paper, orientation)];
     }
-
-    body {
-      font-family: Arial, sans-serif;
-      font-size: 12pt;
-      line-height: 1.4;
-      color: #000;
-      background: white;
+    if (selectedFormat === 'detailed-playbook') {
+      return plays.map((play, i) => P.planPlayPage({
+        name: play.metadata.playName || UNTITLED_PLAY,
+        details: [detail('Formation', play.metadata.formation), detail('Type', formatPlayType(play.metadata.playType)), preferences?.team_name ?? ''],
+        image: play.canvasDataURL,
+        notes: play.metadata.description,
+        extras: [
+          { label: 'Situation', value: play.metadata.situation },
+          { label: 'Personnel', value: play.metadata.personnel },
+        ],
+        footer: `${playbookTitle}  \u00b7  Page ${i + 1} of ${plays.length}`,
+      }, paper, orientation));
     }
-
-    .page {
-      width: 100%;
-      min-height: ${pageMinHeight(orientation)};
-      display: flex;
-      flex-direction: column;
+    if (selectedFormat === 'wristband-playbook') {
+      return P.planWristbandPages(
+        plays.map((play) => ({ name: play.metadata.playName, image: play.canvasDataURL })),
+        { title: playbookTitle, textOnly: wristbandTextOnly, paper },
+      ).pages;
     }
-    
-    .header {
-      margin-bottom: 30px;
-      padding-bottom: 15px;
-      border-bottom: ${EXPORT_ACCENT_RULE};
-    }
-
-    .play-info {
-      text-align: center;
-      margin-top: 10px;
-      font-size: 11pt;
-      color: ${EXPORT_INK};
-    }
-
-    .main-content {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-    }
-
-    .canvas-container {
-      text-align: center;
-      margin: 20px 0;
-      padding: 20px;
-      background: white;
-      border: 1px solid ${EXPORT_HAIRLINE};
-      border-radius: 8px;
-      flex: 1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .canvas-image {
-      max-width: 100%;
-      /* Landscape's printable height is ~7in vs portrait's ~9.5in — capping
-         at the portrait value here left only ~1in for the header/notes below
-         it, so a play with a few lines of notes silently spilled onto a
-         second, nearly-blank page. 260px leaves real margin, not just an
-         exact fit — right at the boundary, Chromium's print pagination still
-         forces a spurious extra page even when computed content height
-         matches the budget exactly. */
-      max-height: ${orientation === 'landscape' ? 260 : 400}px;
-      height: auto;
-      border-radius: 4px;
-    }
-    ${NOTES_BLOCK_CSS}
-
-    .metadata-row {
-      margin-bottom: 5px;
-    }
-
-    .metadata-label {
-      font-weight: bold;
-      color: ${EXPORT_INK};
-    }
-
-    .free-footer {
-      margin-top: 15px;
-      text-align: center;
-      font-size: 8pt;
-      color: #999;
-    }
-
-    @media print {
-      body { -webkit-print-color-adjust: exact !important; }
-    }
-  </style>
-</head>
-<body>
-  <div class="page">
-    ${teamBrandHTML(preferences)}
-    <div class="header">
-      ${playTitleHTML(playData.metadata.playName || UNTITLED_PLAY, '28pt')}
-      <div class="play-info">
-        ${playData.metadata.formation ? `<div class="metadata-row"><span class="metadata-label">Formation:</span> ${escapeHtml(playData.metadata.formation)}</div>` : ''}
-        ${playData.metadata.playType ? `<div class="metadata-row"><span class="metadata-label">Type:</span> ${escapeHtml(formatPlayType(playData.metadata.playType))}</div>` : ''}
-        ${playData.metadata.situation ? `<div class="metadata-row"><span class="metadata-label">Situation:</span> ${escapeHtml(playData.metadata.situation)}</div>` : ''}
-        ${playData.metadata.difficulty ? `<div class="metadata-row"><span class="metadata-label">Difficulty:</span> ${escapeHtml(formatPlayType(playData.metadata.difficulty))}</div>` : ''}
-      </div>
-    </div>
-
-    <div class="main-content">
-      <div class="canvas-container">
-        <img src="${playData.canvasDataURL}" alt="Football Play Diagram" class="canvas-image" />
-      </div>
-
-      ${notesBlockHTML(playData.metadata.description, [
-        { label: 'Personnel', value: playData.metadata.personnel },
-        { label: 'Expected Yardage', value: playData.metadata.yardage },
-        { label: 'Tags', value: playData.metadata.tags?.length ? playData.metadata.tags.join(', ') : null },
-      ])}
-    </div>
-    ${!isPro ? '<div class="free-footer">Made with playbuilderpro.com</div>' : ''}
-  </div>
-</body>
-</html>`;
+    return P.planGridPages(
+      plays.map((play) => ({ name: play.metadata.playName, formation: play.metadata.formation, image: play.canvasDataURL })),
+      { title: playbookTitle, paper, orientation },
+    );
   };
-
-  const generatePlaybookDetailedHTML = (plays: PlayData[]): string => {
-    const playPages = plays.map(play => `
-      <div class="play-page">
-        <div class="play-header">
-          ${playTitleHTML(play.metadata.playName || UNTITLED_PLAY, '16pt')}
-          <div class="play-meta">
-            ${play.metadata.formation ? `<span>Formation: ${escapeHtml(play.metadata.formation)}</span>` : ''}
-            ${play.metadata.playType ? `<span>Type: ${escapeHtml(formatPlayType(play.metadata.playType))}</span>` : ''}
-          </div>
-        </div>
-
-        <div class="play-content">
-          <div class="play-diagram">
-            <img src="${play.canvasDataURL}" alt="${escapeHtml(play.metadata.playName || UNTITLED_PLAY)}" class="play-image" />
-          </div>
-
-          ${notesBlockHTML(play.metadata.description, [
-            { label: 'Situation', value: play.metadata.situation },
-            { label: 'Personnel', value: play.metadata.personnel },
-          ])}
-        </div>
-      </div>
-    `).join('');
-
-    return `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>Playbook - Detailed View</title>
-  <style>
-    @page {
-      size: ${paperPageSize(preferences?.paper_size ?? 'letter', orientation)};
-      margin: 0.5in;
-    }
-
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
-
-    body {
-      font-family: Arial, sans-serif;
-      font-size: 10pt;
-      line-height: 1.3;
-      color: ${EXPORT_INK};
-      background: white;
-    }
-
-    .playbook-header {
-      text-align: center;
-      margin-bottom: 30px;
-      padding-bottom: 15px;
-      border-bottom: ${EXPORT_ACCENT_RULE};
-    }
-
-    .playbook-title {
-      font-size: 24pt;
-      font-weight: bold;
-      color: ${EXPORT_INK};
-      margin-bottom: 5px;
-    }
-
-    .playbook-subtitle {
-      font-size: 12pt;
-      color: #555;
-    }
-
-    .play-page {
-      margin-bottom: 40px;
-      page-break-inside: avoid;
-      border: 1px solid ${EXPORT_HAIRLINE};
-      border-radius: 8px;
-      padding: 15px;
-      background: ${EXPORT_WASH};
-    }
-
-    .play-header {
-      margin-bottom: 15px;
-      padding-bottom: 10px;
-      border-bottom: 1px solid #ccc;
-    }
-
-    .play-meta {
-      text-align: center;
-      margin-top: 6px;
-      font-size: 9pt;
-      color: #555;
-    }
-
-    .play-meta span {
-      margin: 0 8px;
-    }
-
-    .play-content {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 20px;
-      align-items: start;
-    }
-
-    .play-diagram {
-      text-align: center;
-    }
-
-    .play-image {
-      max-width: 100%;
-      height: auto;
-      max-height: 250px;
-      border: 1px solid #ccc;
-      border-radius: 4px;
-    }
-    ${NOTES_BLOCK_CSS}
-    /* Notes sits beside the diagram in a grid column here, not stacked
-       full-width below it — the shared block's top margin doesn't apply. */
-    .play-content .pb-notes { margin-top: 0; }
-
-    @media print {
-      body { -webkit-print-color-adjust: exact !important; }
-      .play-page { page-break-inside: avoid; }
-    }
-  </style>
-</head>
-<body>
-  <div class="playbook-header">
-    ${teamBrandHTML(preferences)}
-    <div class="playbook-title">${preferences?.team_name ? `${escapeHtml(preferences.team_name)} Playbook` : 'Football Playbook'}</div>
-    <div class="playbook-subtitle">Detailed Play Collection</div>
-  </div>
-
-  ${playPages}
-
-  ${exportFooterHTML(plays.length, '30px')}
-</body>
-</html>`;
-  };
-
-  const generatePlaybookGridHTML = (plays: PlayData[]): string => {
-    const playItems = plays.map(play => `
-      <div class="grid-item">
-        <div class="grid-play-name">${playTitleHTML(play.metadata.playName || UNTITLED_PLAY, '11pt')}</div>
-        <div class="grid-play-image">
-          <img src="${play.canvasDataURL}" alt="${escapeHtml(play.metadata.playName || UNTITLED_PLAY)}" />
-        </div>
-        <div class="grid-play-info">
-          ${play.metadata.formation ? `<div>Formation: ${escapeHtml(play.metadata.formation)}</div>` : ''}
-          ${play.metadata.playType ? `<div>Type: ${escapeHtml(formatPlayType(play.metadata.playType))}</div>` : ''}
-        </div>
-      </div>
-    `).join('');
-
-    return `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>Playbook - Grid View</title>
-  <style>
-    @page {
-      size: ${paperPageSize(preferences?.paper_size ?? 'letter', orientation)};
-      margin: 0.5in;
-    }
-
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
-
-    body {
-      font-family: Arial, sans-serif;
-      font-size: 9pt;
-      line-height: 1.2;
-      color: ${EXPORT_INK};
-      background: white;
-    }
-
-    .playbook-header {
-      text-align: center;
-      margin-bottom: 25px;
-      padding-bottom: 15px;
-      border-bottom: ${EXPORT_ACCENT_RULE};
-    }
-
-    .playbook-title {
-      font-size: 20pt;
-      font-weight: bold;
-      color: ${EXPORT_INK};
-      margin-bottom: 5px;
-    }
-
-    .playbook-subtitle {
-      font-size: 11pt;
-      color: #555;
-    }
-
-    .plays-grid {
-      display: grid;
-      grid-template-columns: repeat(${orientation === 'landscape' ? 4 : 3}, 1fr);
-      gap: 15px;
-      margin-bottom: 20px;
-    }
-
-    .grid-item {
-      border: 1px solid #ccc;
-      border-radius: 6px;
-      padding: 10px;
-      background: ${EXPORT_WASH};
-      text-align: center;
-      page-break-inside: avoid;
-    }
-
-    .grid-play-name {
-      margin-bottom: 8px;
-      min-height: 30px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .grid-play-image {
-      margin-bottom: 8px;
-      background: white;
-      border: 1px solid ${EXPORT_HAIRLINE};
-      border-radius: 4px;
-      padding: 5px;
-      height: 120px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .grid-play-image img {
-      max-width: 100%;
-      max-height: 100%;
-      height: auto;
-      width: auto;
-    }
-
-    .grid-play-info {
-      font-size: 8pt;
-      color: #555;
-      line-height: 1.3;
-    }
-
-    .grid-play-info div {
-      margin-bottom: 2px;
-    }
-
-    @media print {
-      body { -webkit-print-color-adjust: exact !important; }
-      .grid-item { page-break-inside: avoid; }
-    }
-  </style>
-</head>
-<body>
-  <div class="playbook-header">
-    ${teamBrandHTML(preferences)}
-    <div class="playbook-title">${preferences?.team_name ? `${escapeHtml(preferences.team_name)} Playbook` : 'Football Playbook'}</div>
-    <div class="playbook-subtitle">Quick Reference Grid</div>
-  </div>
-
-  <div class="plays-grid">
-    ${playItems}
-  </div>
-
-  ${exportFooterHTML(plays.length, '20px')}
-</body>
-</html>`;
-  };
-
-  const generateWristbandPlaybookHTML = (plays: PlayData[], textOnly = false): string =>
-    generateWristbandHTML({
-      plays,
-      getName: (play) => play.metadata.playName,
-      getImage: (play) => play.canvasDataURL,
-      title: preferences?.team_name ? `${preferences.team_name} Playbook` : 'Football Playbook',
-      textOnly,
-      preferences,
-    });
 
   /** The plays the wristband export would actually print, shaped for the
-   *  preview. Mirrors handleExport's resolution order so what a coach sees
+   *  preview. Mirrors handlePrintExport's resolution order so what a coach sees
    *  here is what they'd get. */
   const resolvePreviewPlays = (): PreviewPlay[] => {
     let plays: PlayData[] = [];
@@ -549,20 +188,15 @@ export function ExportModal({
 
   const handlePrintExport = async () => {
     try {
-      let htmlContent = '';
-      
+      let plays: PlayData[] = [];
       if (selectedFormat === 'single-play') {
         const canvasDataURL = getCurrentCanvasData();
         if (!canvasDataURL || canvasDataURL.length < 100) {
           alert('Canvas appears to be empty. Please draw a play first.');
           return;
         }
-        
-        const playData: PlayData = { metadata, canvasDataURL };
-        htmlContent = generateSinglePlayHTML(playData);
+        plays = [{ metadata, canvasDataURL }];
       } else {
-        let plays: PlayData[] = [];
-        
         if (onGetAllPlays) {
           plays = onGetAllPlays();
         } else if (allPlays.length > 0) {
@@ -573,58 +207,34 @@ export function ExportModal({
             plays = [{ metadata, canvasDataURL }];
           }
         }
-        
         if (plays.length === 0) {
           alert('No plays found in your playbook. Please create some plays first.');
           return;
         }
-        
-        if (selectedFormat === 'detailed-playbook') {
-          htmlContent = generatePlaybookDetailedHTML(plays);
-        } else if (selectedFormat === 'wristband-playbook') {
-          htmlContent = generateWristbandPlaybookHTML(plays, wristbandTextOnly);
-        } else {
-          htmlContent = generatePlaybookGridHTML(plays);
-        }
       }
 
-      const printWindow = window.open('', '_blank', 'width=800,height=600');
-      
-      if (!printWindow) {
-        alert('Popup blocked. Please allow popups for this site and try again.');
-        return;
-      }
-
-      printWindow.document.open();
-      printWindow.document.write(htmlContent);
-      printWindow.document.close();
-
-      printWindow.onload = () => {
-        setTimeout(() => {
-          printWindow.focus();
-          printWindow.print();
-        }, 500);
-      };
-
-      setTimeout(() => {
-        if (printWindow && !printWindow.closed) {
-          printWindow.focus();
-          printWindow.print();
-        }
-      }, 1000);
-
+      setExporting(true);
+      // A real PDF, laid out page by page in lib/print — not HTML handed to
+      // window.print(), which let iPhone Safari split plays across pages.
+      const P = await import('../../lib/print');
+      const pages = buildPages(P, plays);
+      const name = selectedFormat === 'single-play' ? metadata.playName || UNTITLED_PLAY : playbookTitle;
+      const suffix = { 'single-play': '', 'detailed-playbook': 'detailed', 'grid-playbook': 'grid', 'wristband-playbook': wristbandTextOnly ? 'wristband-text' : 'wristband' }[selectedFormat];
+      await P.savePdf(pages, name, P.pdfFilename(name, suffix));
     } catch (error) {
-      console.error('Print export error:', error);
-      alert('There was an error generating the print. Please try again.');
+      console.error('PDF export error:', error);
+      alert('There was an error creating the PDF. Please try again.');
+    } finally {
+      setExporting(false);
     }
   };
 
-  // NEW: The main print format options that replace the old export options
+  // Export formats — each downloads a PDF laid out in lib/print.
   const printFormatOptions = [
     {
       id: 'single-play',
       name: 'Single Play Sheet',
-      description: 'Play name in top right, notes beneath diagram',
+      description: 'One page: the play as large as the page allows, notes beneath',
       icon: FileText
     },
     {
@@ -636,7 +246,7 @@ export function ExportModal({
     {
       id: 'grid-playbook',
       name: 'Playbook Grid',
-      description: 'All plays in a compact grid layout on one page',
+      description: '6 plays per page, big diagrams with a one-line caption',
       icon: Grid3X3
     },
     {
@@ -742,9 +352,9 @@ export function ExportModal({
                         {selectedFormat === 'wristband-playbook' && 'Wristband Sheet'}
                       </p>
                       <p className="text-xs text-chalk/70 mt-1">
-                        {selectedFormat === 'detailed-playbook' && 'This will print all plays in your playbook with detailed information'}
-                        {selectedFormat === 'grid-playbook' && 'This will print all plays in a compact grid format on one page'}
-                        {selectedFormat === 'wristband-playbook' && 'This will print inserts sized 4.5" x 2.2" to cut and slide into a QB wristband'}
+                        {selectedFormat === 'detailed-playbook' && 'A PDF with every play in your playbook, one per page, with its notes'}
+                        {selectedFormat === 'grid-playbook' && 'A PDF with 6 plays per page, each with a one-line caption'}
+                        {selectedFormat === 'wristband-playbook' && 'A PDF of inserts sized 4.5" x 2.2" to cut and slide into a QB wristband'}
                       </p>
                     </div>
                   </div>
@@ -824,11 +434,11 @@ export function ExportModal({
 
             <button
               onClick={handlePrintExport}
-              disabled={selectedFormat === 'single-play' && !metadata.playName?.trim()}
+              disabled={exporting || (selectedFormat === 'single-play' && !metadata.playName?.trim())}
               className="px-4 py-2 text-sm font-medium bg-primary text-white rounded-md hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed flex items-center"
             >
-              <Printer className="h-4 w-4 mr-2" />
-              Print {selectedFormat === 'single-play' ? 'Play' : 'Playbook'}
+              <Download className="h-4 w-4 mr-2" />
+              {exporting ? 'Creating PDF\u2026' : 'Download PDF'}
             </button>
           </div>
         </div>
