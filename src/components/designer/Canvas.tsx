@@ -1125,6 +1125,17 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(
     // ------------------------------------------
     // Pointer events
     // ------------------------------------------
+    /** Press on a text box: drag to move it, or — released without moving —
+     *  open its editor (handlePointerUp). Shared by Select and Text modes. */
+    const startTextBoxGesture = (index: number, p: Pt) => {
+      const tb = textBoxes[index];
+      draggingTextIndexRef.current = index;
+      dragOffsetRef.current = { x: p.x - tb.x, y: p.y - tb.y };
+      dragStartRef.current = p;
+      dragMovedRef.current = false;
+      setIsDragging(true);
+    };
+
     const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
       (e.currentTarget as any).setPointerCapture?.(e.pointerId);
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1168,6 +1179,22 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(
       // Stays active across multiple placements (like Zone mode does for
       // multiple defenders), rather than one-shot like selectedPlayer.
       if (textMode) {
+        // With an editor open, a tap elsewhere just closes it (discarding a
+        // box still blank) — the same as tapping away in Select mode — rather
+        // than also dropping yet another new box.
+        if (editingTextIndex !== null) {
+          cancelTextBoxEdit(editingTextIndex);
+          return;
+        }
+        // Tapping an existing box edits it and dragging moves it, exactly as
+        // in Select mode. The Text tool used to drop a NEW empty box on top
+        // instead, so a placed box looked impossible to edit, move or delete
+        // unless you knew to switch to Select first.
+        const hitText = findTextBox(p);
+        if (hitText >= 0) {
+          startTextBoxGesture(hitText, p);
+          return;
+        }
         pushSnapshot();
         setTextBoxes((prev) => {
           const next = [...prev, { x: p.x, y: p.y, text: '', color: DEFAULT_TEXT_BOX_COLOR, fontSize: DEFAULT_TEXT_BOX_SIZE }];
@@ -1392,12 +1419,7 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(
       const clickedText = findTextBox(p);
       if (clickedText >= 0) {
         if (selectedZoneIndex !== null) setSelectedZoneIndex(null);
-        const tb = textBoxes[clickedText];
-        draggingTextIndexRef.current = clickedText;
-        dragOffsetRef.current = { x: p.x - tb.x, y: p.y - tb.y };
-        dragStartRef.current = p;
-        dragMovedRef.current = false;
-        setIsDragging(true);
+        startTextBoxGesture(clickedText, p);
         return;
       }
 
@@ -1661,7 +1683,8 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(
         // A press-and-release with no movement is a tap: open the customize
         // popover for that icon (Select mode is the only mode that sets
         // draggingIndexRef, so no other tool can trigger this) — or the text
-        // editor, if a text box was the drag target instead.
+        // editor, if a text box was the drag target instead (Select or Text
+        // mode).
         if (!dragMovedRef.current && draggingIndexRef.current !== null) {
           setEditingIconIndex(draggingIndexRef.current);
         }
@@ -1856,7 +1879,7 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(
         instructionText = 'Hover a defender, then drag to draw their zone';
       }
     } else if (textMode) {
-      instructionText = 'Tap the field to add a text box';
+      instructionText = 'Tap the field to add text \u00b7 tap a text box to edit or delete it, drag to move it';
     } else if (drawingMode) {
       if (waypointPoints.length === 0) {
         if (hoveredIconIndex !== null && iconRouteCount(hoveredIconIndex) >= MAX_ROUTES_PER_ICON) {

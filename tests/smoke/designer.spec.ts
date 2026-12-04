@@ -1354,8 +1354,8 @@ test('text box: place, type, drag, edit, undo, delete', async ({ page }) => {
   // Field background is white (FIELD_BG) — the default color must be legible on it.
   expect(state.textBoxes[0].color).toBe('#000000');
 
-  // Text mode stays active across placements (like Zone mode) — switch to
-  // Select before dragging.
+  // Text mode stays active across placements (like Zone mode). Dragging and
+  // editing work in it too (see the next test); this one covers Select.
   await btn(page, 'Select / Move').click();
   const from = await canvasPoint(page, state.textBoxes[0].x, state.textBoxes[0].y);
   const to = await canvasPoint(page, 0.6, 0.5);
@@ -1397,6 +1397,63 @@ test('text box: place, type, drag, edit, undo, delete', async ({ page }) => {
   await btn(page, 'Undo').click();
   state = await canvasState(page);
   expect(state.textBoxes).toHaveLength(0);
+});
+
+test('text box: with the Text tool still on, a placed box can be edited, moved and deleted — no duplicate', async ({ page }) => {
+  // Reported: "no way to edit/delete/move a text box once placed". The Text
+  // tool stays on after placing, and tapping a placed box with it used to drop
+  // a NEW empty box on top (with a blank editor) — editing/moving only worked
+  // after switching to Select, which nothing told you to do.
+  await openDesigner(page);
+  await btn(page, 'Add a text box (tap the field to place it)').click();
+  const at = await canvasPoint(page, 0.5, 0.4);
+  await page.mouse.click(at.x, at.y);
+  const textarea = page.getByLabel('Text box content');
+  await textarea.fill('SNAP ON 2');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(textarea).toHaveCount(0);
+
+  // The hint says how.
+  await expect(page.getByText(/tap a text box to edit or delete it, drag to move it/)).toBeVisible();
+
+  // Tap it (Text tool still on): its own editor opens, with its text.
+  await page.mouse.click(at.x, at.y);
+  await expect(textarea).toHaveValue('SNAP ON 2');
+  expect((await canvasState(page)).textBoxes).toHaveLength(1);
+  await textarea.fill('SNAP ON 3');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  let state = await canvasState(page);
+  expect(state.textBoxes.map((t) => t.text)).toEqual(['SNAP ON 3']);
+
+  // Drag it.
+  const to = await canvasPoint(page, 0.3, 0.7);
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+  state = await canvasState(page);
+  expect(state.textBoxes).toHaveLength(1);
+  expect(state.textBoxes[0].x).toBeCloseTo(0.3, 1);
+  expect(state.textBoxes[0].y).toBeCloseTo(0.7, 1);
+  await expect(textarea).toHaveCount(0); // a drag doesn't open the editor
+
+  // With an editor open, tapping empty field just closes it — no new box.
+  await page.mouse.click(to.x, to.y);
+  await expect(textarea).toBeVisible();
+  const empty = await canvasPoint(page, 0.8, 0.2);
+  await page.mouse.click(empty.x, empty.y);
+  await expect(textarea).toHaveCount(0);
+  expect((await canvasState(page)).textBoxes).toHaveLength(1);
+
+  // Delete it from its editor.
+  await page.mouse.click(to.x, to.y);
+  await page.getByRole('button', { name: 'Delete' }).click();
+  expect((await canvasState(page)).textBoxes).toHaveLength(0);
+
+  // And the Text tool still places new boxes on empty field.
+  await page.mouse.click(empty.x, empty.y);
+  await expect(textarea).toHaveValue('');
+  expect((await canvasState(page)).textBoxes).toHaveLength(1);
 });
 
 test('text box: Delete button removes it, Cancel on a fresh blank box discards it', async ({ page }) => {
